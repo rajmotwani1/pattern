@@ -102,10 +102,12 @@ def resample_ohlc(df, rule):
 def load_market(market, symbol, tf):
     if market == "Crypto Perpetual":
         if tf == "45m":
-            return resample_ohlc(fetch_perp(symbol, "15m"), "45min"), "Binance USD-M Perpetual"
+            raw, provider = fetch_perp(symbol, "15m")
+            return resample_ohlc(raw, "45min"), provider
         if tf == "6h":
-            return resample_ohlc(fetch_perp(symbol, "1h"), "6h"), "Binance USD-M Perpetual"
-        return fetch_perp(symbol, tf), "Binance USD-M Perpetual"
+            raw, provider = fetch_perp(symbol, "1h")
+            return resample_ohlc(raw, "6h"), provider
+        return fetch_perp(symbol, tf)
     native = {"15m":"15m","30m":"30m","45m":"15m","1h":"1h","4h":"4h","6h":"1h","1d":"1d"}[tf]
     df = fetch_biquote(symbol, native)
     if tf == "45m": df = resample_ohlc(df, "45min")
