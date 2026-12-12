@@ -4,13 +4,22 @@ A Python detection and research engine based on the LuxAlgo Bart Pattern Detecto
 
 ## Current scope
 
-- Original Bart pattern rules and default inputs are represented in bart_engine.py.
+- Original Bart pattern rules and default inputs are represented in `bart_engine.py`.
 - Configurable median lookback, ATR sensitivity, edge threshold, inverted mode, and visual mode metadata.
 - Historical event extraction and forward excursion diagnostics.
 - Alert event schema with stable IDs and in-process de-duplication.
-- Default market groups and requested timeframes in config.py.
+- Default market groups and requested timeframes in `config.py`.
+- Streamlit historical-check UI in `streamlit_app.py`, using Binance USDⓈ-M Futures klines for perpetual crypto symbols.
 
-This repository currently contains the detection-engine foundation. It is not yet a deployed live scanner. Market feeds, persistent storage, dashboard UI, and browser audio playback still need integration and testing.
+## Streamlit deployment
+
+In Streamlit Community Cloud, set **Main file path** to:
+
+    streamlit_app.py
+
+Do not use `main.py` as the Streamlit entry point; it is a command-line CSV utility and requires a CSV argument.
+
+The app defaults to BTCUSDT perpetual, 30m, 1 Dec 2026 07:30 to 3 Dec 2026 09:30 IST. It fetches 300 warm-up candles before the selected window, detects confirmed patterns, and plots the selected candles. Binance API access can vary by server region; an OHLC CSV upload is provided as a fallback.
 
 ## Original detector defaults
 
@@ -28,7 +37,7 @@ The detector returns the common pattern event. The Pine script's box and zig-zag
 ## Install
 
     python -m venv .venv
-    # Windows: .venv\Scripts\activate
+    # Windows: .venv\\Scripts\\activate
     # macOS/Linux: source .venv/bin/activate
     pip install -r requirements.txt
 
@@ -36,11 +45,15 @@ The detector returns the common pattern event. The Pine script's box and zig-zag
 
 CSV files must contain timestamp, open, high, low, close. Candles must be chronological (oldest first). A timestamp column is recommended.
 
-## Run
+## Run CLI locally
 
-    python main.py candles.csv --symbol BTCUSDT --timeframe 15m
+    python main.py candles.csv --symbol BTCUSDT --timeframe 30m
 
-## Use as a library
+## Run Streamlit locally
+
+    streamlit run streamlit_app.py
+
+## Use detector as a library
 
     import pandas as pd
     from bart_engine import BartSettings, detect_bart_patterns
@@ -58,7 +71,7 @@ CSV files must contain timestamp, open, high, low, close. Candles must be chrono
 
 ## Planned integrations
 
-1. Public crypto spot and perpetual market data adapters.
+1. Public crypto spot and perpetual market data adapters beyond the historical-check screen.
 2. Validated XAUUSD and forex quote providers.
 3. Timeframe aggregation, including 45-minute candles where not native.
 4. Live scanner orchestration and early/confirmed alert lifecycle.
