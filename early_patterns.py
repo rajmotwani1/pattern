@@ -23,7 +23,13 @@ def scan_structure(candles: pd.DataFrame, window: int = 24) -> dict:
     if len(closed) < window:
         return {"status": "WAITING", "direction": None, "range_low": None, "range_high": None,
                 "detail": "Waiting for closed candles", "swings": 0}
-    base = closed.tail(window)
+    # Build the candidate range from candles before the latest closed candle.
+    # The latest closed candle is then tested against that frozen range.
+    base = closed.iloc[:-1].tail(window)
+    test_bar = closed.iloc[-1]
+    if len(base) < window:
+        return {"status": "WAITING", "direction": None, "range_low": None, "range_high": None,
+                "detail": "Waiting for range history", "swings": 0}
     hi, lo = float(base.high.max()), float(base.low.min())
     width = hi - lo
     atr = _atr(closed)
@@ -38,8 +44,7 @@ def scan_structure(candles: pd.DataFrame, window: int = 24) -> dict:
     swings = len(pivot_highs) + len(pivot_lows)
     compact = width / atr <= 8.0
     setup = compact and swings >= 4
-    last = closed.iloc[-1]
-    close = float(last.close)
+    close = float(test_bar.close)
     location = (close - lo) / width
     # Directional pressure requires repeated swing progression plus close location confirmation.
     bearish_progress = len(pivot_highs) >= 3 and len(pivot_lows) >= 2
@@ -52,10 +57,14 @@ def scan_structure(candles: pd.DataFrame, window: int = 24) -> dict:
     elif setup and bullish_slope and location > 0.52:
         direction = "LONG"
     # Breakout confirmation uses the latest fully closed candle, never the forming candle.
-    if close > hi - 0.12 * atr:
-        status, direction, detail = "BREAKOUT WATCH", "LONG", "Price testing the range ceiling"
-    elif close < lo + 0.12 * atr:
-        status, direction, detail = "BREAKDOWN WATCH", "SHORT", "Price testing the range floor"
+    if close > hi:
+        status, direction, detail = "CONFIRMED BREAKOUT", "LONG", "A closed candle finished above the prior range"
+    elif close < lo:
+        status, direction, detail = "CONFIRMED BREAKDOWN", "SHORT", "A closed candle finished below the prior range"
+    elif close >= hi - 0.12 * atr:
+        status, direction, detail = "BREAKOUT WATCH", "LONG", "Price is testing the range ceiling; close confirmation pending"
+    elif close <= lo + 0.12 * atr:
+        status, direction, detail = "BREAKDOWN WATCH", "SHORT", "Price is testing the range floor; close confirmation pending"
     elif direction:
         status, detail = f"EARLY {direction}", "Directional pressure inside the developing range"
     elif setup:
