@@ -35,19 +35,58 @@ def fetch_biquote(symbol: str, interval: str):
         df["volume"] = 0
     return df.dropna(subset=["open","high","low","close"]).sort_values("timestamp").reset_index(drop=True)
 
-@st.cache_data(ttl=8, show_spinner=False)
-def fetch_perp(symbol: str, interval: str):
-    r = requests.get(BINANCE, params={"symbol":symbol,"interval":interval,"limit":300}, timeout=15)
-    r.raise_for_status()
-    rows = r.json()
+def _normalize_perp_rows(rows, source):
     if not isinstance(rows, list) or not rows:
-        raise RuntimeError("No Binance perpetual candles returned")
-    df = pd.DataFrame(rows, columns=["open_ms","open","high","low","close","volume","close_ms","qv","trades","tb","tq","ignore"])
-    df["timestamp"] = pd.to_datetime(df.open_ms, unit="ms", utc=True)
+        raise RuntimeError(f"{source} returned no candles")
+    df = pd.DataFrame(rows, columns=["open_ms","open","high","low","close","volume","extra"])
+    df["timestamp"] = pd.to_datetime(pd.to_numeric(df.open_ms), unit="ms", utc=True)
     for c in ["open","high","low","close","volume"]:
         df[c] = pd.to_numeric(df[c], errors="coerce")
-    df["isOpen"] = pd.Timestamp.now(tz="UTC") < pd.to_datetime(df.close_ms, unit="ms", utc=True)
+    df = df.dropna(subset=["timestamp","open","high","low","close"]).sort_values("timestamp").reset_index(drop=True)
+    # The newest candle is still forming until its interval has elapsed.
+    interval_mins = {"15m":15,"30m":30,"1h":60,"4h":240,"6h":360,"1d":1440}
+    mins = interval_mins.get(source.split("|")[-1], 30)
+    df["isOpen"] = False
+    if not df.empty:
+        df.loc[df.index[-1], "isOpen"] = pd.Timestamp.now(tz="UTC") < df.timestamp.iloc[-1] + pd.Timedelta(minutes=mins)
     return df[["timestamp","open","high","low","close","volume","isOpen"]]
+
+@st.cache_data(ttl=8, show_spinner=False)
+def fetch_perp(symbol: str, interval: str):
+    """Prefer Binance USD-M; fall back to Bybit USDT linear perpetual candles."""
+    errors = []
+    binance_interval = interval
+    try:
+        r = requests.get(BINANCE, params={"symbol":symbol,"interval":binance_interval,"limit":300}, timeout=15)
+        r.raise_for_status()
+        rows = r.json()
+        if not isinstance(rows, list) or not rows:
+            raise RuntimeError("No Binance USD-M candles returned")
+        # Binance returns 12 fields; retain the common OHLCV columns.
+        compact = [[row[0], row[1], row[2], row[3], row[4], row[5], row[6]] for row in rows]
+        frame = _normalize_perp_rows(compact, f"Binance|{interval}")
+        return frame, "Binance USD-M Perpetual"
+    except Exception as exc:
+        errors.append(f"Binance: {exc}")
+    bybit_interval = {"15m":"15","30m":"30","1h":"60","4h":"240","6h":"360","1d":"D"}.get(interval)
+    if bybit_interval is None:
+        raise RuntimeError(f"No direct Bybit interval for {interval}; use aggregation. " + " | ".join(errors))
+    try:
+        r = requests.get("https://api.bybit.com/v5/market/kline",
+                         params={"category":"linear","symbol":symbol,"interval":bybit_interval,"limit":300},
+                         timeout=15)
+        r.raise_for_status()
+        payload = r.json()
+        if payload.get("retCode") != 0:
+            raise RuntimeError(f"Bybit retCode {payload.get('retCode')}: {payload.get('retMsg')}")
+        rows = payload.get("result", {}).get("list", [])
+        # Bybit list is newest-first; normalize to oldest-first.
+        rows = list(reversed(rows))
+        frame = _normalize_perp_rows(rows, f"Bybit|{interval}")
+        return frame, "Bybit USDT Linear Perpetual (Binance fallback)"
+    except Exception as exc:
+        errors.append(f"Bybit: {exc}")
+    raise RuntimeError("Both perpetual data providers failed. " + " | ".join(errors))
 
 def resample_ohlc(df, rule):
     x = df.set_index("timestamp").resample(rule, label="left", closed="left").agg(
