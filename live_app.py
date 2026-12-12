@@ -53,40 +53,46 @@ def _normalize_perp_rows(rows, source):
 
 @st.cache_data(ttl=8, show_spinner=False)
 def fetch_perp(symbol: str, interval: str):
-    """Prefer Binance USD-M; fall back to Bybit USDT linear perpetual candles."""
+    """Use the same Bybit linear perpetual feed pattern as the working BLUE WHALE PRO scanner."""
     errors = []
-    binance_interval = interval
+    bybit_interval = {"15m":"15","30m":"30","1h":"60","4h":"240","6h":"360","1d":"D"}.get(interval)
+    if bybit_interval is None:
+        raise ValueError(f"Unsupported perpetual interval: {interval}")
     try:
-        r = requests.get(BINANCE, params={"symbol":symbol,"interval":binance_interval,"limit":300}, timeout=15)
+        response = requests.get(
+            "https://api.bybit.com/v5/market/kline",
+            params={"category":"linear","symbol":symbol,"interval":bybit_interval,"limit":300},
+            headers={"User-Agent":"Mozilla/5.0 BLUE-WHALE-PRO"},
+            timeout=20
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("retCode") != 0:
+            raise RuntimeError(f"Bybit API: {payload.get('retMsg', 'Unknown API error')}")
+        rows = payload.get("result", {}).get("list", [])
+        if not rows:
+            raise RuntimeError("Bybit returned no candle data for this symbol/interval.")
+        # Bybit returns newest-first; normalize to chronological order.
+        rows = list(reversed(rows))
+        frame = _normalize_perp_rows(rows, f"Bybit|{interval}")
+        return frame, "Bybit USDT Linear Perpetual (BLUE WHALE data feed)"
+    except Exception as exc:
+        errors.append(f"Bybit: {exc}")
+
+    # Binance USD-M is retained only as a secondary provider.
+    try:
+        r = requests.get(BINANCE, params={"symbol":symbol,"interval":interval,"limit":300},
+                         headers={"User-Agent":"Mozilla/5.0 Market-Structure-Scanner"}, timeout=15)
         r.raise_for_status()
         rows = r.json()
         if not isinstance(rows, list) or not rows:
             raise RuntimeError("No Binance USD-M candles returned")
-        # Binance returns 12 fields; retain the common OHLCV columns.
-        compact = [[row[0], row[1], row[2], row[3], row[4], row[5], row[6]] for row in rows]
+        compact = [[row[0],row[1],row[2],row[3],row[4],row[5],row[6]] for row in rows]
         frame = _normalize_perp_rows(compact, f"Binance|{interval}")
-        return frame, "Binance USD-M Perpetual"
+        return frame, "Binance USD-M Perpetual (secondary fallback)"
     except Exception as exc:
         errors.append(f"Binance: {exc}")
-    bybit_interval = {"15m":"15","30m":"30","1h":"60","4h":"240","6h":"360","1d":"D"}.get(interval)
-    if bybit_interval is None:
-        raise RuntimeError(f"No direct Bybit interval for {interval}; use aggregation. " + " | ".join(errors))
-    try:
-        r = requests.get("https://api.bybit.com/v5/market/kline",
-                         params={"category":"linear","symbol":symbol,"interval":bybit_interval,"limit":300},
-                         timeout=15)
-        r.raise_for_status()
-        payload = r.json()
-        if payload.get("retCode") != 0:
-            raise RuntimeError(f"Bybit retCode {payload.get('retCode')}: {payload.get('retMsg')}")
-        rows = payload.get("result", {}).get("list", [])
-        # Bybit list is newest-first; normalize to oldest-first.
-        rows = list(reversed(rows))
-        frame = _normalize_perp_rows(rows, f"Bybit|{interval}")
-        return frame, "Bybit USDT Linear Perpetual (Binance fallback)"
-    except Exception as exc:
-        errors.append(f"Bybit: {exc}")
-    raise RuntimeError("Both perpetual data providers failed. " + " | ".join(errors))
+    raise RuntimeError("Both perpetual providers failed. " + " | ".join(errors))
 
 def resample_ohlc(df, rule):
     x = df.set_index("timestamp").resample(rule, label="left", closed="left").agg(
