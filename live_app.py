@@ -79,7 +79,36 @@ def fetch_perp(symbol: str, interval: str):
     except Exception as exc:
         errors.append(f"Bybit: {exc}")
 
-    # Binance USD-M is retained only as a secondary provider.
+    # Gate.io public USDT perpetual futures is an independent third provider.
+    gate_interval = {"15m":"15m","30m":"30m","1h":"1h","4h":"4h","1d":"1d"}.get(interval)
+    if gate_interval:
+        for host in ["https://api.gateio.ws", "https://fx-api.gateio.ws"]:
+            try:
+                response = requests.get(
+                    host + "/api/v4/futures/usdt/candlesticks",
+                    params={"contract":symbol.replace("USDT","_USDT"),"interval":gate_interval,"limit":300},
+                    headers={"Accept":"application/json","User-Agent":"Mozilla/5.0 Market-Structure-Scanner"},
+                    timeout=20
+                )
+                response.raise_for_status()
+                rows = response.json()
+                if not isinstance(rows, list) or not rows:
+                    raise RuntimeError("Gate.io returned no futures candles")
+                frame = pd.DataFrame(rows)
+                frame["timestamp"] = pd.to_datetime(pd.to_numeric(frame["t"]), unit="s", utc=True)
+                for col in ["o","h","l","c","v"]:
+                    frame[col] = pd.to_numeric(frame[col], errors="coerce")
+                frame = frame.rename(columns={"o":"open","h":"high","l":"low","c":"close","v":"volume"})
+                frame = frame.sort_values("timestamp").dropna(subset=["open","high","low","close"]).reset_index(drop=True)
+                mins = {"15m":15,"30m":30,"1h":60,"4h":240,"1d":1440}[interval]
+                frame["isOpen"] = False
+                if not frame.empty:
+                    frame.loc[frame.index[-1],"isOpen"] = pd.Timestamp.now(tz="UTC") < frame.timestamp.iloc[-1] + pd.Timedelta(minutes=mins)
+                return frame[["timestamp","open","high","low","close","volume","isOpen"]], "Gate.io USDT Perpetual (third provider)"
+            except Exception as exc:
+                errors.append(f"Gate.io {host}: {exc}")
+
+    # Binance USD-M is retained as the final provider.
     try:
         r = requests.get(BINANCE, params={"symbol":symbol,"interval":interval,"limit":300},
                          headers={"User-Agent":"Mozilla/5.0 Market-Structure-Scanner"}, timeout=15)
