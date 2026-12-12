@@ -22,7 +22,7 @@ def fetch_biquote(symbol: str, interval: str):
     r = requests.get(f"{BQI}/{symbol}/ohlc", params={"interval": interval, "limit": 300}, timeout=15)
     r.raise_for_status()
     payload = r.json()
-    bars = payload.get("bars", payload if isinstance(payload, list) else [])
+    bars = payload.get("bars", []) if isinstance(payload, dict) else payload
     if not bars:
         raise RuntimeError("No OHLC bars returned")
     df = pd.DataFrame(bars).rename(columns={"openTime":"timestamp", "tickVolume":"volume"})
@@ -31,6 +31,8 @@ def fetch_biquote(symbol: str, interval: str):
         df[c] = pd.to_numeric(df[c], errors="coerce")
     if "isOpen" not in df.columns:
         df["isOpen"] = False
+    if "volume" not in df.columns:
+        df["volume"] = 0
     return df.dropna(subset=["open","high","low","close"]).sort_values("timestamp").reset_index(drop=True)
 
 @st.cache_data(ttl=8, show_spinner=False)
