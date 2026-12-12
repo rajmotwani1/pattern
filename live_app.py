@@ -54,7 +54,11 @@ def resample_ohlc(df, rule):
     x = df.set_index("timestamp").resample(rule, label="left", closed="left").agg(
         {"open":"first","high":"max","low":"min","close":"last","volume":"sum"})
     x = x.dropna().reset_index()
-    x["isOpen"] = False
+    if not x.empty:
+        bucket_minutes = int(pd.Timedelta(rule).total_seconds() // 60)
+        bucket_end = x["timestamp"].iloc[-1] + pd.Timedelta(minutes=bucket_minutes)
+        x["isOpen"] = False
+        x.loc[x.index[-1], "isOpen"] = pd.Timestamp.now(tz="UTC") < bucket_end
     return x
 
 def load_market(market, symbol, tf):
