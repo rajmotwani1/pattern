@@ -19,7 +19,7 @@ Set **Main file path** to `live_app.py`.
 - The current implementation is a live dashboard scanner with 15-second refresh. Browser sound, durable multi-symbol alert history, push notifications and historical one-year backtests are not yet implemented.
 
 ## Data integrity
-- Crypto Perpetual data uses Bybit linear contracts first, matching the public data-fetch method in BLUE WHALE PRO; Binance USD-M is secondary.
+- Crypto Perpetual provider order: Bybit USDT Linear, Gate.io USDT Perpetual, then Binance USD-M. Gate.io is an independent third provider using its documented public futures candlestick endpoint.
 - Biquote provides indicative MT5-sourced prices and OHLC candles for Gold/Forex. These are not exchange-official quotes and may differ from a user's broker.
 - The scanner shows provider and candle timestamp. Early structure signals are heuristic and provisional; they do not predict or guarantee a breakout.
 
