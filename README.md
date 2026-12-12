@@ -6,7 +6,8 @@ A live market-structure dashboard with early range setup, early directional pres
 Set **Main file path** to `live_app.py`.
 
 ## Markets
-- BTCUSDT, ETHUSDT, SOLUSDT on Binance USDⓈ-M perpetual futures.
+- BTCUSDT, ETHUSDT, SOLUSDT on Bybit USDT Linear Perpetual candles, using the same public Kline endpoint and User-Agent header as the existing BLUE WHALE PRO scanner.
+- Binance USD-M Perpetual is a secondary fallback only.
 - XAUUSD and selected Forex pairs through Biquote's indicative MT5 feed.
 - 15m, 30m, 45m, 1h, 4h, 6h, 1d. 45m and 6h are aggregated from smaller candles where needed.
 
@@ -18,7 +19,7 @@ Set **Main file path** to `live_app.py`.
 - The current implementation is a live dashboard scanner with 15-second refresh. Browser sound, durable multi-symbol alert history, push notifications and historical one-year backtests are not yet implemented.
 
 ## Data integrity
-- Binance USD-M candles are perpetual market data. A server-region HTTP restriction can make the feed unavailable; the live app reports the error rather than presenting archive data as live.
+- Crypto Perpetual data uses Bybit linear contracts first, matching the public data-fetch method in BLUE WHALE PRO; Binance USD-M is secondary.
 - Biquote provides indicative MT5-sourced prices and OHLC candles for Gold/Forex. These are not exchange-official quotes and may differ from a user's broker.
 - The scanner shows provider and candle timestamp. Early structure signals are heuristic and provisional; they do not predict or guarantee a breakout.
 
