@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
 from zoneinfo import ZoneInfo
+from zipfile import ZipFile
 from zipfile import BadZipFile
 import pandas as pd
 import plotly.graph_objects as go
@@ -19,42 +20,79 @@ COLUMNS = ["open_time", "open", "high", "low", "close", "volume", "close_time",
            "quote_volume", "trade_count", "taker_buy_base", "taker_buy_quote", "ignore"]
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_binance_vision_day(symbol: str, interval: str, day: str) -> pd.DataFrame:
+    """Read one official Binance USD-M Futures daily kline ZIP archive."""
+    filename = f"{symbol}-{interval}-{day}.zip"
+    url = f"https://data.binance.vision/data/futures/um/daily/klines/{symbol}/{interval}/{filename}"
+    response = requests.get(url, timeout=30)
+    if response.status_code != 200:
+        raise RuntimeError(f"Binance historical archive returned HTTP {response.status_code} for {filename}")
+    with ZipFile(BytesIO(response.content)) as archive:
+        csv_names = [name for name in archive.namelist() if name.lower().endswith(".csv")]
+        if not csv_names:
+            raise RuntimeError(f"No CSV file found inside {filename}")
+        payload = BytesIO(archive.read(csv_names[0]))
+        frame = pd.read_csv(payload)
+    frame.columns = [str(c).strip().lower() for c in frame.columns]
+    if "open_time" not in frame.columns:
+        payload.seek(0)
+        frame = pd.read_csv(payload, header=None, names=COLUMNS)
+    frame["timestamp"] = pd.to_datetime(pd.to_numeric(frame["open_time"], errors="coerce"), unit="ms", utc=True, errors="coerce")
+    for col in ["open", "high", "low", "close", "volume"]:
+        frame[col] = pd.to_numeric(frame[col], errors="coerce")
+    return frame[["timestamp", "open", "high", "low", "close", "volume"]].dropna(subset=["timestamp", "open", "high", "low", "close"])
+
+
+def fetch_binance_vision_range(symbol: str, interval: str, start_ms: int, end_ms: int) -> pd.DataFrame:
+    """Fetch daily public archives over the requested period plus warm-up."""
+    first_day = pd.to_datetime(start_ms, unit="ms", utc=True).date()
+    last_day = pd.to_datetime(end_ms, unit="ms", utc=True).date()
+    days = pd.date_range(first_day, last_day, freq="D")
+    frames = [fetch_binance_vision_day(symbol, interval, day.strftime("%Y-%m-%d")) for day in days]
+    if not frames:
+        return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+    return pd.concat(frames, ignore_index=True).drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
+
+
 @st.cache_data(ttl=60, show_spinner=False)
-def fetch_binance_futures(symbol: str, interval: str, start_ms: int, end_ms: int) -> pd.DataFrame:
-    """Fetch candles in pages, including warm-up bars before the requested window."""
+def fetch_binance_futures(symbol: str, interval: str, start_ms: int, end_ms: int) -> tuple[pd.DataFrame, str]:
+    """Use Futures REST API first; fall back to Binance's public historical ZIP archive."""
     rows = []
     cursor = start_ms
     interval_ms = INTERVALS[interval] * 60_000
     session = requests.Session()
-    while cursor <= end_ms:
-        response = session.get(
-            BINANCE_KLINES,
-            params={"symbol": symbol, "interval": interval, "startTime": cursor,
-                    "endTime": end_ms, "limit": 1500},
-            timeout=25,
-        )
-        if response.status_code != 200:
-            detail = response.text[:500]
-            raise RuntimeError(f"Binance Futures API returned HTTP {response.status_code}: {detail}")
-        batch = response.json()
-        if not batch:
-            break
-        rows.extend(batch)
-        next_cursor = int(batch[-1][0]) + interval_ms
-        if next_cursor <= cursor:
-            break
-        cursor = next_cursor
-        if len(batch) < 1500:
-            break
-    if not rows:
-        return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
-    frame = pd.DataFrame(rows, columns=COLUMNS)
-    frame["timestamp"] = pd.to_datetime(frame["open_time"], unit="ms", utc=True)
-    for col in ["open", "high", "low", "close", "volume"]:
-        frame[col] = pd.to_numeric(frame[col], errors="coerce")
-    frame = frame[["timestamp", "open", "high", "low", "close", "volume"]]
-    return frame.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-
+    try:
+        while cursor <= end_ms:
+            response = session.get(BINANCE_KLINES, params={"symbol": symbol, "interval": interval, "startTime": cursor, "endTime": end_ms, "limit": 1500}, timeout=25)
+            if response.status_code != 200:
+                raise RuntimeError(f"Binance Futures API returned HTTP {response.status_code}: {response.text[:300]}")
+            batch = response.json()
+            if not batch:
+                break
+            rows.extend(batch)
+            next_cursor = int(batch[-1][0]) + interval_ms
+            if next_cursor <= cursor:
+                break
+            cursor = next_cursor
+            if len(batch) < 1500:
+                break
+        frame = pd.DataFrame(rows, columns=COLUMNS) if rows else pd.DataFrame(columns=COLUMNS)
+        if frame.empty:
+            raise RuntimeError("Binance Futures REST API returned no candles.")
+        frame["timestamp"] = pd.to_datetime(frame["open_time"], unit="ms", utc=True)
+        for col in ["open", "high", "low", "close", "volume"]:
+            frame[col] = pd.to_numeric(frame[col], errors="coerce")
+        frame = frame[["timestamp", "open", "high", "low", "close", "volume"]]
+        return frame.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True), "Binance USDⓈ-M Futures REST API"
+    except Exception as rest_error:
+        try:
+            archive_frame = fetch_binance_vision_range(symbol, interval, start_ms, end_ms)
+            if archive_frame.empty:
+                raise RuntimeError("The historical archive returned no candles.")
+            return archive_frame, "Binance public USDⓈ-M Futures historical archive"
+        except Exception as archive_error:
+            raise RuntimeError(f"REST API failed ({rest_error}); public archive fallback also failed ({archive_error}). Upload an OHLC CSV if the archive host is also unavailable.") from archive_error
 
 def load_uploaded_csv(upload) -> pd.DataFrame:
     frame = pd.read_csv(upload)
@@ -143,8 +181,7 @@ if run or uploaded is not None:
                 all_candles = load_uploaded_csv(uploaded)
                 source = "Uploaded CSV"
             else:
-                all_candles = fetch_binance_futures(symbol, timeframe, start_ms, end_ms)
-                source = "Binance USDⓈ-M Futures REST API"
+                all_candles, source = fetch_binance_futures(symbol, timeframe, start_ms, end_ms)
 
             if all_candles.empty:
                 st.warning("No candles returned for this selection.")
